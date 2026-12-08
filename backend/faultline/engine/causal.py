@@ -123,7 +123,8 @@ def run_causal_rca(
             failing_callees = [
                 callee
                 for _, callee in dep_graph.out_edges(svc)
-                if first_error_ms.get(callee) is not None
+                if callee != svc
+                and first_error_ms.get(callee) is not None
                 and first_error_ms[callee] <= t_first + 50  # type: ignore[operator]
             ]
             origin_purity = 1.0 if not failing_callees else 0.35 / len(failing_callees)

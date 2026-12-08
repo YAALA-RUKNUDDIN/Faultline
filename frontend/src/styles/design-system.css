@@ -6,16 +6,16 @@
   --border-hairline: #d8d1c3;
   --border-strong: #9c9484;
   --ink-primary: #171614;
-  --ink-secondary: #57524a;
-  --ink-muted: #787268;
+  --ink-secondary: #524d45;
+  --ink-muted: #5c574e;
 
   --accent-vermilion: #c93b24;
   --accent-vermilion-soft: #f7e4e0;
   --accent-cobalt: #1e4e79;
   --accent-cobalt-soft: #e3edf5;
-  --accent-ochre: #b87a1e;
+  --accent-ochre: #8a560b;
   --accent-ochre-soft: #f6ecd7;
-  --accent-pine: #2b6a4e;
+  --accent-pine: #21573f;
   --accent-pine-soft: #e2efe8;
 
   --font-display: 'Bricolage Grotesque', 'IBM Plex Sans', system-ui, sans-serif;
@@ -34,8 +34,8 @@
   --border-hairline: #2e2b26;
   --border-strong: #57524a;
   --ink-primary: #efece4;
-  --ink-secondary: #b0aa9f;
-  --ink-muted: #827c72;
+  --ink-secondary: #c2bcb1;
+  --ink-muted: #9e978b;
 
   --accent-vermilion: #e0533c;
   --accent-vermilion-soft: #361d19;

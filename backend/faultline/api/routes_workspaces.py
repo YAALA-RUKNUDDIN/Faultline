@@ -143,7 +143,11 @@ def get_workspace_svg(workspace_id: str, db: Session = Depends(get_db)):
     ws = db.get(WorkspaceRow, workspace_id)
     if not ws or not ws.diagram_svg_path or not Path(ws.diagram_svg_path).exists():
         raise HTTPException(status_code=404, detail="Diagram SVG not found.")
-    return FileResponse(ws.diagram_svg_path, media_type="image/svg+xml")
+    return FileResponse(
+        ws.diagram_svg_path,
+        media_type="image/svg+xml",
+        headers={"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox"},
+    )
 
 
 @router.post("")
@@ -185,11 +189,15 @@ def create_custom_workspace(
     db.add(ws)
     db.flush()
 
-    bp = parse_diagram(svg_path=Path(svg_path) if svg_path else None)
-    iac = parse_iac_yaml(ws.iac_yaml)
-    pol = parse_policy_yaml(ws.policy_yaml)
-    _, rt, threats = parse_telemetry_jsonl(body.telemetry_jsonl)
-    dr = analyze_drift(workspace_id=ws_id, blueprint=bp, iac=iac, runtime=rt, policy=pol)
+    try:
+        bp = parse_diagram(svg_path=Path(svg_path) if svg_path else None)
+        iac = parse_iac_yaml(ws.iac_yaml)
+        pol = parse_policy_yaml(ws.policy_yaml)
+        _, rt, threats = parse_telemetry_jsonl(body.telemetry_jsonl)
+        dr = analyze_drift(workspace_id=ws_id, blueprint=bp, iac=iac, runtime=rt, policy=pol)
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=f"Invalid workspace artifact format: {exc}") from exc
 
     db.add(
         TopologySnapshotRow(
@@ -233,7 +241,9 @@ async def upload_diagram_artifact(
     if not ws:
         raise HTTPException(status_code=404, detail="Workspace not found.")
 
-    raw = await file.read()
+    raw = await file.read(5 * 1024 * 1024 + 1)
+    if len(raw) > 5 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Diagram exceeds 5 MiB size limit.")
     ws_dir = settings.artifacts_dir / workspace_id
     ws_dir.mkdir(parents=True, exist_ok=True)
     ext = Path(file.filename or "diagram.png").suffix.lower()

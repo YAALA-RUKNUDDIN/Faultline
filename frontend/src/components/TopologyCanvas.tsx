@@ -223,9 +223,18 @@ export const TopologyCanvas: React.FC<Props> = ({
               return (
                 <g
                   key={node.id}
+                  role="button"
+                  tabIndex={0}
+                  aria-label={`Inspect service ${node.id} in ${node.zone} zone`}
                   transform={`translate(${pos.x - 84}, ${pos.y - 34})`}
                   style={{ cursor: 'pointer' }}
                   onClick={() => setSelectedNodeId(node.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setSelectedNodeId(node.id);
+                    }
+                  }}
                 >
                   <rect
                     width={168}

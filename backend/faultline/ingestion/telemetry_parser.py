@@ -58,12 +58,21 @@ def parse_telemetry_jsonl(
         if svc_threats:
             threats.extend(svc_threats)
 
+        raw_target = obj.get("target_service")
+        clean_target: str | None = None
+        if raw_target is not None:
+            clean_target, tgt_threats = sanitize_untrusted_text(
+                str(raw_target), source_type="telemetry_target_label", location=f"line:{line_no}"
+            )
+            if tgt_threats:
+                threats.extend(tgt_threats)
+
         span = TelemetrySpan(
             trace_id=str(obj.get("trace_id", f"tr-{line_no}")),
             span_id=span_id,
             parent_span_id=obj.get("parent_span_id"),
             service=clean_service,
-            target_service=obj.get("target_service"),
+            target_service=clean_target,
             timestamp_ms=int(obj.get("timestamp_ms", 0)),
             duration_ms=float(obj.get("duration_ms", 0.0)),
             status_code=int(obj.get("status_code", 200)),
@@ -71,7 +80,7 @@ def parse_telemetry_jsonl(
             retry_attempt=int(obj.get("retry_attempt", 0)),
             pool_utilization=float(obj.get("pool_utilization", 0.15)),
             log_message=clean_msg,
-            sanitized=bool(msg_threats or svc_threats),
+            sanitized=bool(msg_threats or svc_threats or (raw_target is not None and clean_target != str(raw_target))),
         )
         spans.append(span)
         svc_stats[span.service].append(span)

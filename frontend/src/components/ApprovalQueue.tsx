@@ -114,6 +114,7 @@ export const ApprovalQueue: React.FC<Props> = ({
                   <div style={{ marginTop: 10, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
                     <input
                       type="text"
+                      aria-label={`Reviewer note for ${apr.title}`}
                       className="input-field"
                       placeholder="Reviewer approval note (optional)..."
                       style={{ flex: 1, minWidth: 220 }}

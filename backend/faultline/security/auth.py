@@ -61,10 +61,12 @@ def resolve_actor(
             detail="Missing X-Faultline-Key header.",
         )
 
-    # Local dev mode: allow explicit role downgrade testing via header, cap at approver
+    # Local dev mode: allow explicit role testing via header, strictly capped at 'approver' (never admin)
     dev_role = (x_faultline_role or "approver").lower()
     if dev_role not in ROLE_HIERARCHY:
         dev_role = "viewer"
+    if dev_role == "admin":
+        dev_role = "approver"
     return ActorContext(
         actor_id=x_faultline_actor or "local-workbench-operator",
         role=dev_role,  # type: ignore[arg-type]

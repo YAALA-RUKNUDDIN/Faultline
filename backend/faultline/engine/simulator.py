@@ -40,9 +40,10 @@ def simulate_chaos_twin(
     if nx.is_directed_acyclic_graph(g):
         topo = list(nx.topological_sort(g))
     else:
-        topo = list(node_map.keys())
+        topo = sorted(node_map.keys(), key=lambda nid: g.in_degree(nid))
     eval_order = list(reversed(topo))
-    ingress_nodes = [n for n in topo if g.in_degree(n) == 0] or topo[:1]
+    min_in = min((g.in_degree(n) for n in topo), default=0)
+    ingress_nodes = [n for n in topo if g.in_degree(n) == min_in] or topo[:1]
 
     total_ticks = request.total_ticks
     # Track per-service error rate across ticks for lag propagation (t-1 -> t)
@@ -100,10 +101,10 @@ def simulate_chaos_twin(
             callee_lat = 0.0
             callees = [v for _, v in g.out_edges(nid)]
             for callee in callees:
-                # Downstream failure at t-1 (1-tick propagation lag) + timeout inversion penalty
+                # Downstream failure propagates upstream with 1-tick causal lag
                 c_err_prev = svc_err_history[callee][t - 1] if t > 0 else 0.0
                 c_err_curr = tick_errors.get(callee, 0.0)
-                c_err = 0.72 * c_err_prev + 0.28 * c_err_curr
+                c_err = 0.90 * c_err_prev + 0.10 * c_err_curr
                 c_node = node_map[callee]
 
                 # Timeout inversion amplifies caller error when caller.timeout_ms <= callee.timeout_ms

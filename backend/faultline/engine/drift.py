@@ -98,6 +98,7 @@ def analyze_drift(
         str(edge_str)
         for n in iac.nodes
         for edge_str in n.metadata.get("egress_deny", [])
+        if str(edge_str).startswith(f"{n.id}->")
     }
     merged_edges = [
         e for e in merged_edges if f"{e.source}->{e.target}" not in denied_edges
@@ -218,7 +219,8 @@ def analyze_drift(
                 amp = 1.0
                 for svc in path[:-1]:
                     nd = iac_node_map.get(svc) or node_map.get(svc)
-                    eff_retries = nd.retries if (nd and not nd.circuit_breaker) else min(nd.retries if nd else 0, 1)
+                    # A circuit breaker sheds cascading retries on the hop
+                    eff_retries = 0 if (nd and nd.circuit_breaker) else (nd.retries if nd else 0)
                     amp *= 1 + max(0, eff_retries)
                 if amp > max_amp:
                     max_amp = amp

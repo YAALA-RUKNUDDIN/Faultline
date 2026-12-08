@@ -24,16 +24,22 @@ def generate_candidate_remediations(
     root_cause_service: str | None,
     baseline_availability: float = 0.25,
     baseline_p99_latency_ms: float = 1600.0,
+    policy: PolicyRule | None = None,
+    iac_node_ids: set[str] | None = None,
 ) -> list[CandidateRemediation]:
     """Generate concrete, costed remediation actions derived from drift & RCA findings."""
     candidates: list[CandidateRemediation] = []
     node_map = {n.id: n for n in nodes}
+    mutable_ids = iac_node_ids if iac_node_ids is not None else set(node_map.keys())
+    min_rep = policy.min_critical_replicas if policy else 2
 
     avail_gap = max(0.05, 0.996 - baseline_availability)
     lat_gap = max(100.0, baseline_p99_latency_ms - 180.0)
 
     # 1. Circuit breakers & retry caps on nodes along high-amplification chains
     for node in nodes:
+        if node.id not in mutable_ids:
+            continue
         if not node.circuit_breaker and node.retries > 0:
             is_core_or_rc = node.id == root_cause_service or node.zone.value in ("dmz", "core")
             gain = avail_gap * (0.34 if is_core_or_rc else 0.18)
@@ -46,7 +52,7 @@ def generate_candidate_remediations(
                     cost=14.0,
                     slo_gain=round(gain, 4),
                     latency_reduction_ms=round(lat_gap * 0.28, 1),
-                    retry_reduction_factor=0.45,
+                    retry_reduction_factor=round(1.0 / (1 + max(0, node.retries)), 4),
                     yaml_mutations={"circuit_breaker": True},
                 )
             )
@@ -60,7 +66,7 @@ def generate_candidate_remediations(
                     cost=8.0,
                     slo_gain=round(avail_gap * 0.15, 4),
                     latency_reduction_ms=round(lat_gap * 0.16, 1),
-                    retry_reduction_factor=0.50,
+                    retry_reduction_factor=round(2.0 / (1 + node.retries), 4),
                     yaml_mutations={"retries": 1},
                 )
             )
@@ -86,13 +92,13 @@ def generate_candidate_remediations(
                         cost=6.0,
                         slo_gain=round(avail_gap * 0.16, 4),
                         latency_reduction_ms=round(lat_gap * 0.18, 1),
-                        retry_reduction_factor=0.75,
+                        retry_reduction_factor=1.0,
                         yaml_mutations={"timeout_ms": new_caller_timeout},
                     )
                 )
 
     # 3. Connection pool scaling on root cause & saturated nodes
-    if root_cause_service and root_cause_service in node_map:
+    if root_cause_service and root_cause_service in node_map and root_cause_service in mutable_ids:
         rc = node_map[root_cause_service]
         new_pool = max(48, rc.connection_pool * 2)
         candidates.append(
@@ -104,7 +110,7 @@ def generate_candidate_remediations(
                 cost=18.0,
                 slo_gain=round(avail_gap * 0.52, 4),
                 latency_reduction_ms=round(lat_gap * 0.42, 1),
-                retry_reduction_factor=0.85,
+                retry_reduction_factor=1.0,
                 yaml_mutations={"connection_pool": new_pool},
             )
         )
@@ -114,19 +120,20 @@ def generate_candidate_remediations(
         if finding.category == DriftCategory.SINGLE_POINT_OF_FAILURE and finding.affected_nodes:
             nid = finding.affected_nodes[0]
             nd = node_map.get(nid)
-            if nd:
+            if nd and nid in mutable_ids:
+                target_rep = max(min_rep, nd.replicas + 1)
                 candidates.append(
                     CandidateRemediation(
                         id=f"rem-rep-{nid}",
                         action_type="scale_replicas",
                         target_service=nid,
-                        description=f"Scale '{nid}' replicas from {nd.replicas} to 2 for redundancy",
+                        description=f"Scale '{nid}' replicas from {nd.replicas} to {target_rep} for redundancy",
                         cost=22.0,
                         slo_gain=round(avail_gap * 0.28, 4),
                         latency_reduction_ms=round(lat_gap * 0.18, 1),
-                        retry_reduction_factor=0.90,
+                        retry_reduction_factor=1.0,
                         fixes_spof=True,
-                        yaml_mutations={"replicas": 2},
+                        yaml_mutations={"replicas": target_rep},
                     )
                 )
 
@@ -138,6 +145,8 @@ def generate_candidate_remediations(
         ) and finding.affected_edges:
             edge_str = finding.affected_edges[0]
             src = finding.affected_nodes[0] if finding.affected_nodes else "edge-gateway"
+            if src not in mutable_ids:
+                continue
             candidates.append(
                 CandidateRemediation(
                     id=f"rem-block-{src}-{edge_str.replace('->', '_')}",
@@ -148,7 +157,7 @@ def generate_candidate_remediations(
                     cost=10.0,
                     slo_gain=round(avail_gap * 0.08, 4),
                     latency_reduction_ms=45.0,
-                    retry_reduction_factor=0.92,
+                    retry_reduction_factor=1.0,
                     fixes_trust_violation=(
                         finding.category == DriftCategory.TRUST_BOUNDARY_VIOLATION
                     ),
@@ -213,9 +222,18 @@ def optimize_remediations(
         )
 
     if baseline_retry_amplification > policy.max_retry_amplification:
+        # Prevent double-counting circuit_breaker and cap_retries on the same service
+        by_svc: dict[str, list[CandidateRemediation]] = {}
+        for c in candidates:
+            if c.action_type in ("enable_circuit_breaker", "cap_retries"):
+                by_svc.setdefault(c.target_service, []).append(c)
+        for idx, (svc_name, group) in enumerate(by_svc.items()):
+            if len(group) > 1:
+                prob += pulp.lpSum(x[c.id] for c in group) <= 1, f"ExclusiveRetryFix_{idx}"
+
         log_target = math.log(max(1.01, baseline_retry_amplification / policy.max_retry_amplification))
         max_log_red = sum(-math.log(max(0.1, c.retry_reduction_factor)) for c in candidates)
-        req_log = min(log_target, max_log_red * 0.80)
+        req_log = min(log_target, max_log_red * 0.98)
         if req_log > 0:
             prob += (
                 pulp.lpSum(
@@ -228,15 +246,26 @@ def optimize_remediations(
 
     trust_fixers = [c for c in candidates if c.fixes_trust_violation]
     if trust_violation_count > 0 and trust_fixers:
-        for tf in trust_fixers:
-            prob += x[tf.id] == 1, f"MandatoryTrustFix_{tf.id}"
+        for idx, tf in enumerate(trust_fixers):
+            prob += x[tf.id] == 1, f"MandatoryTrustFix_{idx}"
 
     prob.solve(pulp.PULP_CBC_CMD(msg=False))
     status_str = pulp.LpStatus[prob.status]
 
     selected = [c for c in candidates if (pulp.value(x[c.id]) or 0.0) >= 0.5]
-    if status_str != "Optimal" or not selected:
-        sorted_c = sorted(candidates, key=lambda c: c.slo_gain / max(1.0, c.cost), reverse=True)
+    needs_action = (
+        avail_needed > 0
+        or lat_needed > 0
+        or baseline_retry_amplification > policy.max_retry_amplification
+        or trust_violation_count > 0
+    )
+    if status_str != "Optimal" or (needs_action and not selected):
+        # Prioritize mandatory trust-boundary fixes first in greedy fallback
+        sorted_c = sorted(
+            candidates,
+            key=lambda c: (int(c.fixes_trust_violation), c.slo_gain / max(1.0, c.cost)),
+            reverse=True,
+        )
         selected = []
         spent = 0.0
         for c in sorted_c:
@@ -272,7 +301,8 @@ def apply_remediations_to_yaml(
     iac_yaml: str, actions: list[CandidateRemediation]
 ) -> str:
     """Apply selected MILP remediation mutations cleanly to a copy of the IaC YAML."""
-    data = copy.deepcopy(yaml.safe_load(iac_yaml) or {})
+    loaded = yaml.safe_load(iac_yaml)
+    data = copy.deepcopy(loaded) if isinstance(loaded, dict) else {}
     services = data.setdefault("services", {})
 
     for act in actions:
@@ -284,6 +314,8 @@ def apply_remediations_to_yaml(
                 denies = svc.setdefault("x-egress-deny", [])
                 if val not in denies:
                     denies.append(val)
+            elif key == "timeout_ms":
+                svc[key] = max(int(svc.get("timeout_ms", 0)), int(val))
             else:
                 svc[key] = val
 

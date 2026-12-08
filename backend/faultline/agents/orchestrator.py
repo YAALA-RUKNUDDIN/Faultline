@@ -47,24 +47,28 @@ from faultline.security.audit import append_audit_event
 
 
 class InvestigationStreamHub:
-    """In-memory WebSocket broadcast hub keyed by investigation_id."""
+    """Thread-safe WebSocket broadcast hub keyed by investigation_id."""
 
     def __init__(self) -> None:
-        self._queues: dict[str, list[asyncio.Queue[dict[str, Any]]]] = defaultdict(list)
+        self._queues: dict[str, list[tuple[asyncio.AbstractEventLoop, asyncio.Queue[dict[str, Any]]]]] = defaultdict(list)
 
     def subscribe(self, investigation_id: str) -> asyncio.Queue[dict[str, Any]]:
+        loop = asyncio.get_running_loop()
         q: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
-        self._queues[investigation_id].append(q)
+        self._queues[investigation_id].append((loop, q))
         return q
 
     def unsubscribe(self, investigation_id: str, q: asyncio.Queue[dict[str, Any]]) -> None:
-        if q in self._queues.get(investigation_id, []):
-            self._queues[investigation_id].remove(q)
+        items = self._queues.get(investigation_id, [])
+        self._queues[investigation_id] = [(lp, qq) for lp, qq in items if qq is not q]
 
     def publish_sync(self, payload: AgentEventPayload) -> None:
         msg = payload.model_dump(mode="json")
-        for q in list(self._queues.get(payload.investigation_id, [])):
-            q.put_nowait(msg)
+        for loop, q in list(self._queues.get(payload.investigation_id, [])):
+            try:
+                loop.call_soon_threadsafe(q.put_nowait, msg)
+            except RuntimeError:
+                pass
 
 
 stream_hub = InvestigationStreamHub()
@@ -212,6 +216,12 @@ def execute_investigation(
         db.flush()
 
     ctx = build_context_from_workspace(db, workspace, inv.id, llm_mode)
+    if inv.llm_telemetry_json:
+        try:
+            parsed_tel = json.loads(inv.llm_telemetry_json)
+            ctx.llm_telemetry = parsed_tel if isinstance(parsed_tel, list) else []
+        except Exception:
+            ctx.llm_telemetry = []
     existing_cps = list(
         db.execute(
             select(AgentCheckpointRow)
@@ -226,6 +236,18 @@ def execute_investigation(
     e_bp = prov.record_entity("blueprint", "Architecture Diagram", {"nodes": len(ctx.blueprint.nodes)})
     e_iac = prov.record_entity("iac", "IaC YAML Manifest", {"nodes": len(ctx.iac.nodes)})
     e_tel = prov.record_entity("telemetry", "Sanitized Telemetry Spans", {"spans": len(ctx.spans), "threats": len(ctx.threats)})
+    # Hydrate prior PROV entities/activities if resuming after a crash
+    existing_prov = db.get(ProvRecordRow, inv.id)
+    if existing_prov:
+        try:
+            prev_prov = json.loads(existing_prov.prov_json)
+            prov.bundle.entities.update(prev_prov.get("entities", {}))
+            prov.bundle.activities.update(prev_prov.get("activities", {}))
+            prov.bundle.wasGeneratedBy.update(prev_prov.get("wasGeneratedBy", {}))
+            prov.bundle.used.update(prev_prov.get("used", {}))
+            prov.bundle.wasAttributedTo.update(prev_prov.get("wasAttributedTo", {}))
+        except Exception:
+            pass
 
     step_outputs: dict[str, dict[str, Any]] = {}
     for cp in existing_cps:
@@ -359,6 +381,15 @@ def execute_investigation(
                     )
                 )
 
+            # Persist incremental telemetry & PROV lineage + commit checkpoint durably after every step
+            inv.llm_telemetry_json = json.dumps(ctx.llm_telemetry)
+            prov_row_step = db.get(ProvRecordRow, inv.id)
+            prov_json_step = prov.bundle.model_dump_json()
+            if prov_row_step:
+                prov_row_step.prov_json = prov_json_step
+            else:
+                db.add(ProvRecordRow(investigation_id=inv.id, prov_json=prov_json_step))
+            db.commit()
             stream_hub.publish_sync(
                 AgentEventPayload(
                     investigation_id=inv.id,
@@ -415,8 +446,11 @@ def execute_investigation(
         else:
             db.add(ProvRecordRow(investigation_id=inv.id, prov_json=prov_json_str))
 
-        # Queue MILP patch for human approval if actions exist
-        if ctx.optimization and ctx.optimization.selected_actions:
+        # Queue MILP patch for human approval if actions exist and none is already queued for this investigation
+        existing_apr = db.execute(
+            select(ApprovalRequestRow).where(ApprovalRequestRow.investigation_id == inv.id).limit(1)
+        ).scalar_one_or_none()
+        if ctx.optimization and ctx.optimization.selected_actions and not existing_apr:
             approval = ApprovalRequestRow(
                 id=f"apr-{uuid.uuid4().hex[:10]}",
                 workspace_id=workspace_id,

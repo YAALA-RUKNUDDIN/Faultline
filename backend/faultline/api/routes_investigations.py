@@ -119,6 +119,11 @@ def resume_investigation(
     inv = db.get(InvestigationRow, investigation_id)
     if not inv:
         raise HTTPException(status_code=404, detail=f"Investigation '{investigation_id}' not found.")
+    if inv.status == "completed":
+        raise HTTPException(
+            status_code=409,
+            detail=f"Investigation '{investigation_id}' is already completed.",
+        )
     inv = execute_investigation(
         db,
         workspace_id=inv.workspace_id,

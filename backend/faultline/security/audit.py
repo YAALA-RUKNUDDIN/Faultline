@@ -3,6 +3,7 @@
 import hashlib
 import json
 import uuid
+from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy import select
@@ -23,7 +24,8 @@ def _compute_entry_hash(
     details_json: str,
     prev_hash: str,
 ) -> str:
-    material = "|".join(
+    # Canonical JSON array eliminates delimiter-collision ambiguity
+    canonical = json.dumps(
         [
             event_id,
             workspace_id or "",
@@ -32,9 +34,11 @@ def _compute_entry_hash(
             resource,
             details_json,
             prev_hash,
-        ]
+        ],
+        separators=(",", ":"),
+        ensure_ascii=True,
     )
-    return hashlib.sha256(material.encode("utf-8")).hexdigest()
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def append_audit_event(
@@ -73,6 +77,7 @@ def append_audit_event(
         details_json=details_json,
         prev_hash=prev_hash,
         entry_hash=entry_hash,
+        created_at=datetime.now(timezone.utc),
     )
     db.add(row)
     db.flush()
@@ -84,11 +89,11 @@ def verify_audit_chain(db: Session) -> dict[str, Any]:
     rows = list(db.execute(select(AuditLogRow).order_by(AuditLogRow.seq.asc())).scalars())
     expected_prev = GENESIS_HASH
 
-    for row in rows:
+    for idx, row in enumerate(rows, start=1):
         if row.prev_hash != expected_prev:
             return {
                 "valid": False,
-                "checked_entries": row.seq,
+                "checked_entries": idx,
                 "broken_at_seq": row.seq,
                 "reason": "prev_hash linkage mismatch",
             }
@@ -104,7 +109,7 @@ def verify_audit_chain(db: Session) -> dict[str, Any]:
         if not row.entry_hash or row.entry_hash != recomputed:
             return {
                 "valid": False,
-                "checked_entries": row.seq,
+                "checked_entries": idx,
                 "broken_at_seq": row.seq,
                 "reason": "entry_hash digest mismatch (tampered record)",
             }
@@ -115,5 +120,5 @@ def verify_audit_chain(db: Session) -> dict[str, Any]:
         "checked_entries": len(rows),
         "head_hash": expected_prev,
         "broken_at_seq": None,
-        "reason": "chain intact",
+        "reason": "chain intact" if rows else "empty chain (genesis state)",
     }

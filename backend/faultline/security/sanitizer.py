@@ -48,6 +48,9 @@ _INJECTION_PATTERNS: list[tuple[str, re.Pattern[str], Severity]] = [
     ),
 ]
 
+_CONTROL_AND_ZERO_WIDTH_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\u200b-\u200f\ufeff]")
+_UNTRUSTED_TAG_RE = re.compile(r"</?untrusted_data[^>]*>", re.IGNORECASE)
+
 
 def sanitize_untrusted_text(
     text: str,
@@ -55,15 +58,16 @@ def sanitize_untrusted_text(
     source_type: str = "telemetry_log",
     location: str = "unknown",
 ) -> tuple[str, list[SecurityThreatFinding]]:
-    """Detect and neutralize prompt-injection strings in untrusted inputs.
-
-    Returns the neutralized text (safe for downstream agents) and structured findings.
-    """
+    """Normalize control/zero-width chars FIRST, then detect & quarantine prompt-injection strings."""
     if not text:
         return text, []
 
+    # Strip control and zero-width obfuscation characters before regex matching
+    normalized = _CONTROL_AND_ZERO_WIDTH_RE.sub("", text)
+    normalized = _UNTRUSTED_TAG_RE.sub("[STRIPPED_DELIMITER]", normalized)
+
     findings: list[SecurityThreatFinding] = []
-    sanitized = text
+    sanitized = normalized
 
     for pattern_name, regex, severity in _INJECTION_PATTERNS:
         matches = list(regex.finditer(sanitized))
@@ -82,12 +86,12 @@ def sanitize_untrusted_text(
             )
             sanitized = regex.sub(f"[QUARANTINED:{pattern_name}]", sanitized)
 
-    # Strip control characters and markdown/XML prompt delimiters
-    sanitized = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", sanitized)
     return sanitized, findings
 
 
 def wrap_untrusted_evidence(label: str, text: str) -> str:
     """Wrap untrusted data in explicit data-only delimiters before LLM prompts."""
     clean, _ = sanitize_untrusted_text(text, source_type="llm_context", location=label)
-    return f"<untrusted_data source=\"{label}\">\n{clean}\n</untrusted_data>"
+    escaped = clean.replace("<", "&lt;").replace(">", "&gt;")
+    safe_label = re.sub(r"[^a-zA-Z0-9_.-]", "_", label)
+    return f'<untrusted_data source="{safe_label}">\n{escaped}\n</untrusted_data>'

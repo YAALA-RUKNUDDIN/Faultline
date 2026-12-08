@@ -1,0 +1,1 @@
+{"root":["./src/app.tsx","./src/main.tsx","./src/api/client.ts","./src/components/agenttimeline.tsx","./src/components/approvalqueue.tsx","./src/components/artifactinspector.tsx","./src/components/benchmarklab.tsx","./src/components/brandmark.tsx","./src/components/chaossimulator.tsx","./src/components/topologycanvas.tsx","./src/types/domain.ts"],"version":"5.9.3"}

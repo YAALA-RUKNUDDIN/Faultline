@@ -8,6 +8,8 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from faultline.security.auth import ActorContext, require_role, resolve_actor
+
 from faultline.engine.causal import run_causal_rca
 from faultline.engine.drift import analyze_drift
 from faultline.engine.optimizer import generate_candidate_remediations, optimize_remediations
@@ -42,7 +44,12 @@ def _load_workspace_context(db: Session, workspace_id: str):
 
 
 @router.post("/drift")
-def compute_workspace_drift(workspace_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+def compute_workspace_drift(
+    workspace_id: str,
+    db: Session = Depends(get_db),
+    actor: ActorContext = Depends(resolve_actor),
+) -> dict[str, Any]:
+    require_role(actor, "operator")
     _, _, _, _, _, _, _, drift = _load_workspace_context(db, workspace_id)
     db.add(
         DriftReportRow(
@@ -57,7 +64,12 @@ def compute_workspace_drift(workspace_id: str, db: Session = Depends(get_db)) ->
 
 
 @router.post("/causal")
-def compute_causal_rca(workspace_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+def compute_causal_rca(
+    workspace_id: str,
+    db: Session = Depends(get_db),
+    actor: ActorContext = Depends(resolve_actor),
+) -> dict[str, Any]:
+    require_role(actor, "viewer")
     _, _, _, _, _, spans, _, drift = _load_workspace_context(db, workspace_id)
     causal = run_causal_rca(workspace_id=workspace_id, spans=spans, edges=drift.merged_edges)
     return causal.model_dump(mode="json")
@@ -68,7 +80,9 @@ def run_chaos_simulation(
     workspace_id: str,
     body: FaultInjectionRequest,
     db: Session = Depends(get_db),
+    actor: ActorContext = Depends(resolve_actor),
 ) -> dict[str, Any]:
+    require_role(actor, "viewer")
     _, _, _, _, pol, _, _, drift = _load_workspace_context(db, workspace_id)
     node_ids = {n.id for n in drift.merged_nodes}
     if body.target_service not in node_ids:
@@ -97,7 +111,9 @@ def run_milp_optimization(
     workspace_id: str,
     body: OptimizeRequest,
     db: Session = Depends(get_db),
+    actor: ActorContext = Depends(resolve_actor),
 ) -> dict[str, Any]:
+    require_role(actor, "viewer")
     _, _, _, _, pol, spans, _, drift = _load_workspace_context(db, workspace_id)
     rc = body.root_cause_service
     if not rc:

@@ -5,9 +5,10 @@ import json
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 
 from faultline.config import settings
+from faultline.security.auth import ActorContext, require_role, resolve_actor
 
 router = APIRouter(prefix="/api/benchmarks", tags=["benchmarks"])
 
@@ -22,7 +23,10 @@ def _load_benchmark_fn():
 
 
 @router.post("/run")
-def execute_benchmark_suite() -> dict[str, Any]:
+def execute_benchmark_suite(
+    actor: ActorContext = Depends(resolve_actor),
+) -> dict[str, Any]:
+    require_role(actor, "operator")
     out_path = settings.data_dir / "benchmark_results.json"
     fn = _load_benchmark_fn()
     return fn(save_path=out_path)

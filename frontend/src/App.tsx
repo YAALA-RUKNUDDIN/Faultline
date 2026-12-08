@@ -97,14 +97,16 @@ export const App: React.FC = () => {
       setAuditStatus(auditVerify);
 
       const nodes = detail.drift_report?.merged_nodes || [];
-      if (nodes.length > 0 && !nodes.some((n) => n.id === simTarget)) {
-        setSimTarget(nodes[nodes.length - 1].id);
+      if (nodes.length > 0) {
+        setSimTarget((prevTarget) =>
+          nodes.some((n) => n.id === prevTarget) ? prevTarget : nodes[nodes.length - 1].id,
+        );
       }
       setErrorBanner('');
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
     }
-  }, [simTarget]);
+  }, []);
 
   const loadInitial = useCallback(async () => {
     try {
@@ -132,6 +134,7 @@ export const App: React.FC = () => {
 
   // WebSocket listener for active investigation
   useEffect(() => {
+    setLiveEvents([]);
     if (!activeInvestigation?.id) return;
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const ws = new WebSocket(`${proto}//${window.location.host}/ws/investigations/${activeInvestigation.id}`);
@@ -316,9 +319,11 @@ export const App: React.FC = () => {
       </header>
 
       {/* Navigation Tabs */}
-      <nav className="nav-tabs" aria-label="Workbench Views">
+      <nav className="nav-tabs" role="tablist" aria-label="Workbench Views">
         <button
           type="button"
+          role="tab"
+          aria-selected={tab === 'topology'}
           className={`nav-tab ${tab === 'topology' ? 'active' : ''}`}
           onClick={() => setTab('topology')}
         >
@@ -326,6 +331,8 @@ export const App: React.FC = () => {
         </button>
         <button
           type="button"
+          role="tab"
+          aria-selected={tab === 'agents'}
           className={`nav-tab ${tab === 'agents' ? 'active' : ''}`}
           onClick={() => setTab('agents')}
         >
@@ -333,6 +340,8 @@ export const App: React.FC = () => {
         </button>
         <button
           type="button"
+          role="tab"
+          aria-selected={tab === 'chaos'}
           className={`nav-tab ${tab === 'chaos' ? 'active' : ''}`}
           onClick={() => setTab('chaos')}
         >
@@ -340,6 +349,8 @@ export const App: React.FC = () => {
         </button>
         <button
           type="button"
+          role="tab"
+          aria-selected={tab === 'governance'}
           className={`nav-tab ${tab === 'governance' ? 'active' : ''}`}
           onClick={() => setTab('governance')}
         >
@@ -352,6 +363,8 @@ export const App: React.FC = () => {
         </button>
         <button
           type="button"
+          role="tab"
+          aria-selected={tab === 'benchmarks'}
           className={`nav-tab ${tab === 'benchmarks' ? 'active' : ''}`}
           onClick={() => setTab('benchmarks')}
         >
@@ -363,6 +376,8 @@ export const App: React.FC = () => {
       <main className="main-container">
         {errorBanner && (
           <div
+            role="alert"
+            aria-live="assertive"
             className="status-banner"
             style={{ borderColor: 'var(--accent-vermilion)', background: 'var(--accent-vermilion-soft)' }}
           >
@@ -374,7 +389,15 @@ export const App: React.FC = () => {
         )}
 
         {showCreateModal && (
-          <form className="panel" onSubmit={handleCreateCustomWorkspace}>
+          <form
+            className="panel"
+            role="dialog"
+            aria-label="Create Custom Ingestion Workspace"
+            onSubmit={handleCreateCustomWorkspace}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') setShowCreateModal(false);
+            }}
+          >
             <div className="panel-header">
               <h2 className="panel-title">Create Custom Ingestion Workspace</h2>
               <button type="button" className="btn" onClick={() => setShowCreateModal(false)}>
@@ -384,6 +407,7 @@ export const App: React.FC = () => {
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               <input
                 type="text"
+                aria-label="Custom workspace name"
                 className="input-field"
                 placeholder="Workspace name (e.g. Payments Mesh Staging)"
                 value={newName}
@@ -512,7 +536,14 @@ export const App: React.FC = () => {
             loadMultiplier={simLoad}
             busy={busy}
             simResult={simResult || activeInvestigation?.summary?.baseline_sim || null}
-            patchedSimResult={activeInvestigation?.summary?.patched_sim || null}
+            patchedSimResult={
+              simResult &&
+              activeInvestigation?.summary?.baseline_sim &&
+              (simResult.request.target_service !== activeInvestigation.summary.baseline_sim.request.target_service ||
+                simResult.request.fault_type !== activeInvestigation.summary.baseline_sim.request.fault_type)
+                ? null
+                : activeInvestigation?.summary?.patched_sim || null
+            }
             onChangeTarget={setSimTarget}
             onChangeFaultType={setSimFault}
             onChangeSeverity={setSimSeverity}
@@ -529,8 +560,12 @@ export const App: React.FC = () => {
             busy={busy}
             onDecide={handleDecideApproval}
             onVerifyAudit={async () => {
-              const res = await api.verifyAuditChain();
-              setAuditStatus(res);
+              try {
+                const res = await api.verifyAuditChain();
+                setAuditStatus(res);
+              } catch (err) {
+                setErrorBanner(err instanceof Error ? err.message : String(err));
+              }
             }}
           />
         )}
@@ -544,6 +579,8 @@ export const App: React.FC = () => {
               try {
                 const res = await api.runBenchmark();
                 setBenchmark(res);
+              } catch (err) {
+                setErrorBanner(err instanceof Error ? err.message : String(err));
               } finally {
                 setBusy(false);
               }

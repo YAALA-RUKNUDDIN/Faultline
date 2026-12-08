@@ -70,9 +70,17 @@ def health_check() -> dict[str, Any]:
     }
 
 
+from faultline.security.auth import ActorContext, require_role, resolve_actor
+
+
 @app.post("/mcp/rpc")
-def mcp_http_rpc(body: dict[str, Any], db: Session = Depends(get_db)) -> dict[str, Any]:
+def mcp_http_rpc(
+    body: dict[str, Any],
+    db: Session = Depends(get_db),
+    actor: ActorContext = Depends(resolve_actor),
+) -> dict[str, Any]:
     """Model Context Protocol JSON-RPC 2.0 endpoint over HTTP."""
+    require_role(actor, "operator")
     return handle_mcp_request(body, db)
 
 

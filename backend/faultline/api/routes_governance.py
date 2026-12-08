@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -73,7 +73,10 @@ def post_approval_decision(
 
 
 @router.get("/api/audit-logs")
-def list_audit_logs(limit: int = 50, db: Session = Depends(get_db)) -> list[dict[str, Any]]:
+def list_audit_logs(
+    limit: int = Query(default=50, ge=1, le=500),
+    db: Session = Depends(get_db),
+) -> list[dict[str, Any]]:
     rows = list(
         db.execute(select(AuditLogRow).order_by(AuditLogRow.seq.desc()).limit(limit)).scalars()
     )
@@ -137,7 +140,7 @@ async def inbound_incident_webhook(
 
 
 @router.get("/api/webhooks/outbound-sink")
-def read_outbound_sink(limit: int = 20) -> list[dict[str, Any]]:
+def read_outbound_sink(limit: int = Query(default=20, ge=1, le=200)) -> list[dict[str, Any]]:
     sink = settings.webhook_sink_path
     if not sink.exists():
         return []
