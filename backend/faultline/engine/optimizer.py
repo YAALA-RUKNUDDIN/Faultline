@@ -190,67 +190,72 @@ def optimize_remediations(
             remaining_trust_violations=trust_violation_count,
         )
 
-    prob = pulp.LpProblem("FAULTLINE_Optimal_Remediation", pulp.LpMinimize)
-    x = {
-        c.id: pulp.LpVariable(f"select_{i}", lowBound=0, upBound=1, cat="Binary")
-        for i, c in enumerate(candidates)
-    }
-
-    prob += pulp.lpSum((c.cost + 0.05) * x[c.id] for c in candidates), "TotalOperationalCost"
-
-    prob += (
-        pulp.lpSum(c.cost * x[c.id] for c in candidates) <= policy.max_remediation_budget,
-        "BudgetCap",
-    )
-
+    solver_name = "PuLP_CBC_MILP"
     avail_needed = max(0.0, policy.slo_target_availability - baseline_availability)
     max_possible_avail = sum(c.slo_gain for c in candidates)
     effective_avail_req = min(avail_needed, max_possible_avail * 0.80)
-    if effective_avail_req > 0:
-        prob += (
-            pulp.lpSum(c.slo_gain * x[c.id] for c in candidates) >= effective_avail_req,
-            "SloAvailabilityTarget",
-        )
 
     lat_needed = max(0.0, baseline_p99_latency_ms - policy.max_p99_latency_ms)
     max_possible_lat = sum(c.latency_reduction_ms for c in candidates)
     effective_lat_req = min(lat_needed, max_possible_lat * 0.80)
-    if effective_lat_req > 0:
-        prob += (
-            pulp.lpSum(c.latency_reduction_ms * x[c.id] for c in candidates) >= effective_lat_req,
-            "LatencyTarget",
-        )
 
+    req_log = 0.0
     if baseline_retry_amplification > policy.max_retry_amplification:
-        # Prevent double-counting circuit_breaker and cap_retries on the same service
-        by_svc: dict[str, list[CandidateRemediation]] = {}
-        for c in candidates:
-            if c.action_type in ("enable_circuit_breaker", "cap_retries"):
-                by_svc.setdefault(c.target_service, []).append(c)
-        for idx, (svc_name, group) in enumerate(by_svc.items()):
-            if len(group) > 1:
-                prob += pulp.lpSum(x[c.id] for c in group) <= 1, f"ExclusiveRetryFix_{idx}"
-
         log_target = math.log(max(1.01, baseline_retry_amplification / policy.max_retry_amplification))
         max_log_red = sum(-math.log(max(0.1, c.retry_reduction_factor)) for c in candidates)
         req_log = min(log_target, max_log_red * 0.98)
-        if req_log > 0:
-            prob += (
-                pulp.lpSum(
-                    (-math.log(max(0.1, c.retry_reduction_factor))) * x[c.id]
-                    for c in candidates
-                )
-                >= req_log,
-                "RetryAmplificationCap",
-            )
 
-    trust_fixers = [c for c in candidates if c.fixes_trust_violation]
-    if trust_violation_count > 0 and trust_fixers:
-        for idx, tf in enumerate(trust_fixers):
-            prob += x[tf.id] == 1, f"MandatoryTrustFix_{idx}"
-
-    solver_name = "PuLP_CBC_MILP"
     try:
+        prob = pulp.LpProblem("FAULTLINE_Optimal_Remediation", pulp.LpMinimize)
+        if hasattr(prob, "add_variable"):
+            x = {
+                c.id: prob.add_variable(f"select_{i}", lowBound=0, upBound=1, cat="Binary")
+                for i, c in enumerate(candidates)
+            }
+        else:
+            x = {
+                c.id: pulp.LpVariable(f"select_{i}", lowBound=0, upBound=1, cat="Binary")
+                for i, c in enumerate(candidates)
+            }
+
+        prob += pulp.lpSum((c.cost + 0.05) * x[c.id] for c in candidates), "TotalOperationalCost"
+        prob += (
+            pulp.lpSum(c.cost * x[c.id] for c in candidates) <= policy.max_remediation_budget,
+            "BudgetCap",
+        )
+        if effective_avail_req > 0:
+            prob += (
+                pulp.lpSum(c.slo_gain * x[c.id] for c in candidates) >= effective_avail_req,
+                "SloAvailabilityTarget",
+            )
+        if effective_lat_req > 0:
+            prob += (
+                pulp.lpSum(c.latency_reduction_ms * x[c.id] for c in candidates) >= effective_lat_req,
+                "LatencyTarget",
+            )
+        if baseline_retry_amplification > policy.max_retry_amplification:
+            by_svc: dict[str, list[CandidateRemediation]] = {}
+            for c in candidates:
+                if c.action_type in ("enable_circuit_breaker", "cap_retries"):
+                    by_svc.setdefault(c.target_service, []).append(c)
+            for idx, (_svc_name, group) in enumerate(by_svc.items()):
+                if len(group) > 1:
+                    prob += pulp.lpSum(x[c.id] for c in group) <= 1, f"ExclusiveRetryFix_{idx}"
+            if req_log > 0:
+                prob += (
+                    pulp.lpSum(
+                        (-math.log(max(0.1, c.retry_reduction_factor))) * x[c.id]
+                        for c in candidates
+                    )
+                    >= req_log,
+                    "RetryAmplificationCap",
+                )
+
+        trust_fixers = [c for c in candidates if c.fixes_trust_violation]
+        if trust_violation_count > 0 and trust_fixers:
+            for idx, tf in enumerate(trust_fixers):
+                prob += x[tf.id] == 1, f"MandatoryTrustFix_{idx}"
+
         prob.solve(pulp.PULP_CBC_CMD(msg=False))
         status_str = pulp.LpStatus[prob.status]
         selected = [c for c in candidates if (pulp.value(x[c.id]) or 0.0) >= 0.5]
@@ -260,7 +265,7 @@ def optimize_remediations(
             policy=policy,
             effective_avail_req=effective_avail_req,
             effective_lat_req=effective_lat_req,
-            req_log=req_log if baseline_retry_amplification > policy.max_retry_amplification else 0.0,
+            req_log=req_log,
             trust_violation_count=trust_violation_count,
         )
         solver_name = "Exact_BnB_MILP_Fallback"
