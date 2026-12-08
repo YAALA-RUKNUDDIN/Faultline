@@ -45,7 +45,10 @@ def parse_iac_yaml(yaml_text: str) -> TopologyGraph:
                 capacity_rps=capacity_rps,
                 layer_sources=[LayerType.IAC],
                 confidence=1.0,
-                metadata={"image": cfg.get("image", "")},
+                metadata={
+                    "image": cfg.get("image", ""),
+                    "egress_deny": list(cfg.get("x-egress-deny") or []),
+                },
             )
         )
 

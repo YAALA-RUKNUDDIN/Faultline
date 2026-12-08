@@ -94,6 +94,14 @@ def analyze_drift(
     bp_edges = {(e.source, e.target) for e in blueprint.edges}
     iac_edges = {(e.source, e.target) for e in iac.edges}
     rt_edges = {(e.source, e.target): e for e in runtime.edges}
+    denied_edges = {
+        str(edge_str)
+        for n in iac.nodes
+        for edge_str in n.metadata.get("egress_deny", [])
+    }
+    merged_edges = [
+        e for e in merged_edges if f"{e.source}->{e.target}" not in denied_edges
+    ]
 
     # 1. Phantom Components: present in Blueprint (or IaC) but absent from IaC or Runtime
     for nid in sorted(bp_node_ids - iac_node_ids):
@@ -114,6 +122,8 @@ def analyze_drift(
 
     # 2. Shadow Dependencies: observed in Runtime but undeclared in Blueprint and/or IaC
     for (src, dst), rt_edge in sorted(rt_edges.items()):
+        if f"{src}->{dst}" in denied_edges:
+            continue
         if (src, dst) not in bp_edges or (src, dst) not in iac_edges:
             findings.append(
                 DriftFinding(
