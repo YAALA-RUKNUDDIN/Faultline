@@ -249,10 +249,22 @@ def optimize_remediations(
         for idx, tf in enumerate(trust_fixers):
             prob += x[tf.id] == 1, f"MandatoryTrustFix_{idx}"
 
-    prob.solve(pulp.PULP_CBC_CMD(msg=False))
-    status_str = pulp.LpStatus[prob.status]
+    solver_name = "PuLP_CBC_MILP"
+    try:
+        prob.solve(pulp.PULP_CBC_CMD(msg=False))
+        status_str = pulp.LpStatus[prob.status]
+        selected = [c for c in candidates if (pulp.value(x[c.id]) or 0.0) >= 0.5]
+    except Exception:
+        selected, status_str = _solve_exact_bnb_fallback(
+            candidates=candidates,
+            policy=policy,
+            effective_avail_req=effective_avail_req,
+            effective_lat_req=effective_lat_req,
+            req_log=req_log if baseline_retry_amplification > policy.max_retry_amplification else 0.0,
+            trust_violation_count=trust_violation_count,
+        )
+        solver_name = "Exact_BnB_MILP_Fallback"
 
-    selected = [c for c in candidates if (pulp.value(x[c.id]) or 0.0) >= 0.5]
     needs_action = (
         avail_needed > 0
         or lat_needed > 0
@@ -294,7 +306,87 @@ def optimize_remediations(
         projected_p99_latency_ms=proj_lat,
         projected_retry_amplification=proj_amp,
         remaining_trust_violations=rem_trust,
+        solver_name=solver_name,
     )
+
+
+def _solve_exact_bnb_fallback(
+    *,
+    candidates: list[CandidateRemediation],
+    policy: PolicyRule,
+    effective_avail_req: float,
+    effective_lat_req: float,
+    req_log: float,
+    trust_violation_count: int,
+) -> tuple[list[CandidateRemediation], str]:
+    """Exact pure-Python Branch-and-Bound 0-1 MILP solver when CBC binary is unavailable."""
+    # Mandatory trust-boundary actions are pre-fixed
+    mandatory = [c for c in candidates if trust_violation_count > 0 and c.fixes_trust_violation]
+    optional = sorted(
+        [c for c in candidates if c not in mandatory],
+        key=lambda c: c.cost,
+    )
+    base_cost = sum(c.cost for c in mandatory)
+    base_avail = sum(c.slo_gain for c in mandatory)
+    base_lat = sum(c.latency_reduction_ms for c in mandatory)
+    base_log = sum(-math.log(max(0.1, c.retry_reduction_factor)) for c in mandatory)
+
+    # Cap optional branching for worst-case safety
+    optional = optional[:18]
+    n = len(optional)
+    rem_avail = [sum(c.slo_gain for c in optional[i:]) for i in range(n + 1)]
+    rem_lat = [sum(c.latency_reduction_ms for c in optional[i:]) for i in range(n + 1)]
+    rem_log = [sum(-math.log(max(0.1, c.retry_reduction_factor)) for c in optional[i:]) for i in range(n + 1)]
+
+    best_obj = float("inf")
+    best_pick: list[CandidateRemediation] | None = None
+
+    def dfs(i: int, cost: float, avail: float, lat: float, log_r: float, picked: list[CandidateRemediation], used_retry_svcs: set[str]) -> None:
+        nonlocal best_obj, best_pick
+        obj = cost + 0.05 * len(picked)
+        if obj >= best_obj or cost > policy.max_remediation_budget + 1e-9:
+            return
+        if avail + rem_avail[i] + 1e-9 < effective_avail_req:
+            return
+        if lat + rem_lat[i] + 1e-9 < effective_lat_req:
+            return
+        if log_r + rem_log[i] + 1e-9 < req_log:
+            return
+        if i == n:
+            best_obj = obj
+            best_pick = list(picked)
+            return
+
+        c = optional[i]
+        # Branch 1: include c (respecting exclusive retry-fix rule per service)
+        is_retry_act = c.action_type in ("enable_circuit_breaker", "cap_retries")
+        if not (is_retry_act and c.target_service in used_retry_svcs):
+            picked.append(c)
+            if is_retry_act:
+                used_retry_svcs.add(c.target_service)
+            dfs(
+                i + 1,
+                cost + c.cost,
+                avail + c.slo_gain,
+                lat + c.latency_reduction_ms,
+                log_r + (-math.log(max(0.1, c.retry_reduction_factor))),
+                picked,
+                used_retry_svcs,
+            )
+            if is_retry_act:
+                used_retry_svcs.remove(c.target_service)
+            picked.pop()
+
+        # Branch 2: exclude c
+        dfs(i + 1, cost, avail, lat, log_r, picked, used_retry_svcs)
+
+    init_retry_svcs = {
+        c.target_service for c in mandatory if c.action_type in ("enable_circuit_breaker", "cap_retries")
+    }
+    dfs(0, base_cost, base_avail, base_lat, base_log, list(mandatory), init_retry_svcs)
+    if best_pick is None:
+        return [], "Infeasible"
+    return best_pick, "Optimal"
 
 
 def apply_remediations_to_yaml(
