@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48" role="img" aria-label="FAULTLINE mark">
+  <!-- Upper tectonic stratum (sheared left/up along 45-deg fault plane, forming F upper arms) -->
+  <path fill="#171614" d="M6 6H40L32 14H15V20H26L18 28H6V6Z"/>
+  <!-- Lower tectonic stratum (displaced right/down along fault plane in Seismic Vermilion) -->
+  <path fill="#C93B24" d="M23 28L42 9V21L27 36V42H18V33L23 28Z"/>
+</svg>
