@@ -1,10 +1,11 @@
 """FAULTLINE FastAPI application entrypoint, WebSocket stream, and MCP HTTP mount."""
 
 import asyncio
+import threading
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import Depends, FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 
@@ -21,16 +22,31 @@ from faultline.config import settings
 from faultline.llm.router import llm_router
 from faultline.mcp_server.server import handle_mcp_request
 from faultline.models.db import SessionLocal, get_db, init_db
+from faultline.security.auth import ActorContext, require_role, resolve_actor
 from faultline.seeds.bootstrap import ensure_seed_workspaces
+
+_bootstrap_lock = threading.Lock()
+_bootstrapped_db_url: str | None = None
+
+
+def _ensure_bootstrapped() -> None:
+    global _bootstrapped_db_url
+    if _bootstrapped_db_url == settings.database_url:
+        return
+    with _bootstrap_lock:
+        if _bootstrapped_db_url == settings.database_url:
+            return
+        settings.data_dir.mkdir(parents=True, exist_ok=True)
+        settings.artifacts_dir.mkdir(parents=True, exist_ok=True)
+        init_db()
+        with SessionLocal() as db:
+            ensure_seed_workspaces(db)
+        _bootstrapped_db_url = settings.database_url
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    settings.data_dir.mkdir(parents=True, exist_ok=True)
-    settings.artifacts_dir.mkdir(parents=True, exist_ok=True)
-    init_db()
-    with SessionLocal() as db:
-        ensure_seed_workspaces(db)
+    _ensure_bootstrapped()
     yield
 
 
@@ -47,10 +63,17 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origin_list,
-    allow_credentials=True,
+    allow_credentials=settings.cors_origin_list != ["*"],
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def ensure_serverless_cold_start(request: Request, call_next):
+    _ensure_bootstrapped()
+    return await call_next(request)
+
 
 app.include_router(routes_workspaces.router)
 app.include_router(routes_analysis.router)
@@ -68,9 +91,6 @@ def health_check() -> dict[str, Any]:
         "gemini_key_configured": bool(settings.gemini_api_key),
         "circuit_breaker_state": llm_router.breaker.state,
     }
-
-
-from faultline.security.auth import ActorContext, require_role, resolve_actor
 
 
 @app.post("/mcp/rpc")

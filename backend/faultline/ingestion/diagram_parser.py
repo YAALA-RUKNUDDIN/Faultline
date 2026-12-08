@@ -5,8 +5,13 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
-import cv2
 import numpy as np
+from PIL import Image
+
+try:
+    import cv2  # type: ignore
+except ImportError:
+    cv2 = None  # Serverless fallback uses Pillow + NumPy
 
 from faultline.models.schemas import (
     BoundingBox,
@@ -74,8 +79,39 @@ def parse_svg_diagram(svg_text: str) -> TopologyGraph:
     )
 
 
+def _detect_png_boxes_pillow(png_path: Path) -> list[BoundingBox]:
+    """Lightweight Pillow + NumPy rectangular box fallback when OpenCV is absent."""
+    with Image.open(png_path) as im:
+        gray = np.asarray(im.convert("L"))
+    mask = gray < 60
+    h_img, _ = mask.shape
+    boxes: list[BoundingBox] = []
+    row_sums = mask.sum(axis=1)
+    candidate_rows = np.where(row_sums >= 120)[0]
+    visited_y: list[int] = []
+    for y_bot in candidate_rows:
+        yb = int(y_bot)
+        if any(abs(yb - vy) < 12 for vy in visited_y):
+            continue
+        cols = np.where(mask[yb])[0]
+        splits = np.where(np.diff(cols) > 4)[0] + 1
+        for seg in np.split(cols, splits):
+            if 120 <= len(seg) <= 220:
+                x0, x1 = int(seg[0]), int(seg[-1])
+                for bh in range(45, min(96, yb)):
+                    if mask[yb - bh : yb, x0 : x0 + 3].any(axis=1).mean() > 0.75 and mask[yb - bh : yb, x1 - 2 : x1 + 1].any(axis=1).mean() > 0.75:
+                        if not any(abs(x0 - b.x) < 15 and abs((yb - bh) - b.y) < 15 for b in boxes):
+                            boxes.append(BoundingBox(x=x0, y=yb - bh, width=x1 - x0, height=bh))
+                            visited_y.append(yb)
+                        break
+    boxes.sort(key=lambda b: (b.x, b.y))
+    return boxes
+
+
 def detect_png_bounding_boxes(png_path: Path) -> list[BoundingBox]:
-    """Use OpenCV contour analysis to locate rectangular service boxes in a PNG diagram."""
+    """Use OpenCV contour analysis (or Pillow fallback) to locate rectangular service boxes."""
+    if cv2 is None:
+        return _detect_png_boxes_pillow(png_path)
     img = cv2.imread(str(png_path))
     if img is None:
         return []
@@ -194,6 +230,9 @@ def _infer_zone_from_x(x: int) -> TrustZone:
 
 
 def extract_png_dimensions(png_path: Path) -> tuple[int, int]:
+    if cv2 is None:
+        with Image.open(png_path) as im:
+            return im.size
     img = cv2.imread(str(png_path))
     if img is None:
         return (0, 0)

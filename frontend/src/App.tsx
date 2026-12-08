@@ -132,10 +132,13 @@ export const App: React.FC = () => {
     loadInitial();
   }, [loadInitial]);
 
-  // WebSocket listener for active investigation
+  // WebSocket listener for active investigation (local dev server only; serverless uses REST)
   useEffect(() => {
     setLiveEvents([]);
     if (!activeInvestigation?.id) return;
+    const isLocalHost =
+      window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost';
+    if (!isLocalHost) return;
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const ws = new WebSocket(`${proto}//${window.location.host}/ws/investigations/${activeInvestigation.id}`);
     ws.onmessage = (ev) => {
